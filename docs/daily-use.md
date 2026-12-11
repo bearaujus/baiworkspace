@@ -70,9 +70,9 @@ search. A named topic follows its task and repository bindings across checkouts.
 Use `--topic` to select that topic directly.
 
 ```sh
-python3 bai.py context --brief --query "Can we pick up the damaged import?" --json
-python3 bai.py context --brief --topic document-import --json
-python3 bai.py context --brief --query "What’s waiting on me?" --json
+python3 bai.py context --query "Can we pick up the damaged import?" --json
+python3 bai.py context --topic document-import --json
+python3 bai.py context --query "What’s waiting on me?" --json
 ```
 
 The brief defaults to 4,000 characters. `--limit` caps the total result rows and
@@ -85,12 +85,41 @@ the brief omits them. Review any requirement marked `review_needed` before
 relying on it.
 
 Waiting queries retain separate open outcomes even when the tasks are linked.
+When the brief omits open candidates, `resume.omitted_candidates` gives their count.
 Recorded user actions appear first, followed by external waits and waits whose
-owner is unknown. On older handoffs, `waiting_on_inferred` identifies the saved
-text used to infer an owner. Read each relevant next step, scope, completion
-condition and verification before resuming. When a continuation reports
+owner is unknown. The task's `waiting_on` field supplies the owner. Use
+`unknown` until responsibility is established. Read each relevant next step,
+scope, completion condition and verification before resuming. When a continuation reports
 `resume.needs_choice`, confirm which outcome the user wants to pick up.
 Use `status` to see the full list when the brief omits candidates.
+
+A question about one blocker returns the matching waits. An empty result means
+the brief found no matching wait. A general question about waiting work covers
+the full inventory. For a how-to or a prior decision, ask in your own words.
+Follow the cited current procedure or preference and check its review status.
+If `guidance.needs_choice` is true, use the listed repository or narrative
+to identify the applicable rule. An equally strong task match outside a topic
+remains available until the subject is clear.
+
+### After a correction
+
+Suppose a user confirms the three catalog entries to publish and later corrects
+the caption format. Update the same task's current scope and its linked style
+preference. Record the earlier format in the narrative's history. A fresh
+session should be able to recover the following details.
+
+- **Scope** uses the corrected captions for Red, Blue and Green. The user
+  confirmed the same three entries for this batch.
+- **Verification** records that all three captions passed local checks. The
+  publisher's readback verified the corrected captions for Red and Blue.
+- **Deployment** records accepted receipts for Red and Blue. Green has only
+  a local draft. No publish request was sent for it.
+- **Next step** is to check Green for an existing receipt, then publish it if
+  still outstanding and authorized. Completion requires reading back its caption.
+
+Reuse a settled decision within the active task. Recheck current state and
+authority before a later external action. If the requested result is visual,
+record what was confirmed in the client as well as what the API returned.
 
 Keep successful, failed, unsubmitted and uncertain operations distinct. A timeout
 can happen after a server accepted a request. Tools should supply a read-back or
@@ -102,7 +131,24 @@ checkpoint commands in plan/read-only sessions. Report what remains to capture.
 
 ## Backups and upgrades
 
-The framework repo can be updated without committing `.bai/`. Back up first when
-changing versions. v1 readers reject unsupported schema versions; future data
-migrations must be explicit. There is no scheduler, auto-updater, background agent
-or automatic Git operation. Use [backup and restore](backup.md) for recovery.
+Release `v2.0.0` uses **workspace schema 2**. Run `python3 bai.py --version`
+to see the release and the schema it serves. A fresh clone starts at its
+current schema with `init`. The `v1.0.0` tag and earlier 0.2.x checkouts use schema 1. In v2,
+`context` always returns the bounded brief. Remove the former `context --brief`
+flag from callers. Use `task show`, `memory show` or `topic show` for the
+complete selected record.
+
+Follow the [upgrade SOP](upgrading.md) for an agent-led or manual upgrade.
+
+The schema 2 upgrade converts task, memory and topic metadata under the workspace
+write lock. Existing revisions are archived and the new revisions retain their
+timestamps. Narratives, evidence, historical snapshots, credentials, custom tools
+and repository paths stay in place. An ungrouped task gets `topic: null`. An
+unrecorded completion condition stays empty and an unrecorded blocker owner
+becomes `unknown`. Existing review fingerprints carry forward only where their
+metadata still matches.
+
+If an upgrade is interrupted, rerun the same release's `upgrade` command after
+the writer has stopped. For a stale lock, use the recovery instructions under
+[connected memory](memory.md). Repeating a completed upgrade reports the current
+schema. See [backup and restore](backup.md) for encrypted recovery.

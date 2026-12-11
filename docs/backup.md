@@ -49,8 +49,9 @@ that requirement.
 
 Restore decrypts in private temporary storage, validates schema, member paths,
 sizes and hashes, and rejects symlinks, traversal, duplicate paths and corrupt data.
-Only a fully validated snapshot is activated. Schema versions newer than v1 are
-rejected. Unsupported future versions require a compatible framework, not guessing.
+Only a fully validated schema 2 snapshot is activated. To use a schema 1 backup,
+restore it with a schema 1 release into a fresh clone, then check out the schema 2
+release and run its explicit [upgrade](daily-use.md#backups-and-upgrades).
 Temporary plaintext is removed after ordinary success/failure; abrupt OS termination
 may require cleaning a `.bai-restore-*` directory after confirming no process is active.
 

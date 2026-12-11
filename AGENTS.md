@@ -14,6 +14,7 @@ automatically. Respect the current agent's sandbox and approval controls.
 
 If `.bai/` is absent, initialize it with `init` when writes are allowed. In plan or
 read-only mode, describe the pending initialization without creating files.
+For upgrade requests, follow docs/upgrading.md.
 Read `.bai/preferences.md` at startup or when preferences are needed. For greetings,
 run `status --brief` and reply without resuming old work. Collect repo paths when needed.
 
@@ -22,14 +23,14 @@ run `status --brief` and reply without resuming old work. Collect repo paths whe
 1. Understand the request, scope, expected output and current authorization. Ask
    only for unresolved decisions that materially affect the work. Reuse answers
    already given in the current task. Continue independent work while waiting.
-2. At the start of a new subject, run `context --brief --query "task keywords" --json`
+2. At the start of a new subject, run `context --query "task keywords" --json`
    before source exploration. Add `--topic <id-or-alias>` or `--repo <id-or-path>`
    when known. In the same chat, answer follow-ups from the selected brief when it
    already contains the facts. Refresh only for new scope, missing, stale or
    conflicting details, or when a consequential action requires current state.
    Verify source, state and authorization before consequential work. Open entry
    files and citations as needed. Search across repos when recall is weak. Use the
-   user's words for continuation and waiting queries. Check `resume.needs_choice`.
+   user's words. Check `resume.needs_choice` and `guidance.needs_choice`.
 3. Check current repository instructions, working tree and relevant input/config
    state before editing. Preserve unrelated work. A remembered deployment, input
    list or authorization is dated evidence, not current proof or permission.
@@ -100,4 +101,4 @@ instead of running an interactive secret prompt through an agent tool.
 Keep framework changes generic, with synthetic fixtures only. Run `python3 -B -m
 unittest discover -s tests -v` (Windows: `py -3`). Keep runtime Python dependencies
 in the standard library. Do not commit, push, publish or migrate personal data
-unless requested. See CONTRIBUTING.md for compatibility and review expectations.
+unless requested. For versioning, release tags and review, read CONTRIBUTING.md.

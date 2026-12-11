@@ -75,13 +75,21 @@ passphrase encryption. Keep the passphrase separately; it cannot be recovered
 from the workspace. Restore into a fresh clone without `.bai/`; existing personal
 data is never overwritten. External application repos are not included.
 
+## Upgrading an existing workspace
+
+Ask your agent, “I saw baiworkspace has a new version. Can you upgrade it?”
+The release major matches the workspace schema. From `v1.0.0`, back up using the
+installed release, check out `v2.0.0`, and run `python3 bai.py upgrade`
+before resuming work. For multiple schema changes, use each intervening release
+in sequence. See the [upgrade procedure](docs/upgrading.md).
+
 ## Useful commands
 
 ```sh
 python3 bai.py init
 python3 bai.py doctor
 python3 bai.py status --brief
-python3 bai.py context --brief --query "service request flow" --json
+python3 bai.py context --query "service request flow" --json
 python3 bai.py tools find "CSV"
 python3 bai.py memory review
 python3 bai.py --help

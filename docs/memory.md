@@ -73,7 +73,7 @@ named. It does not claim that direct maintenance executes as part of a user requ
 
 ## What to record
 
-All task/memory records use schema version 1, ID, title, summary, revision, update
+All task/memory records use schema version 2, ID, title, summary, revision, update
 time, repo IDs and aliases. Narratives share the record basename. Use `show --json`
 to inspect the complete shape; `update --file` merges supported fields and rejects
 identity, revision and review-hash edits. Unknown update fields are rejected.
@@ -81,10 +81,10 @@ identity, revision and review-hash edits. Unknown update fields are rejected.
 Tasks have status (`active`, `waiting`, `complete`, `cancelled`, `superseded`,
 `unknown`), scope, verification, deployment, next step, reuse decision, tools,
 learnings and evidence descriptions. `learnings` contains related memory IDs.
-Optional task fields include `topic`, `done_when` and `waiting_on`. Use plain text
+Every task stores `topic`, `done_when` and `waiting_on`. Use plain text
 for `done_when`. When a task is waiting, record `user` for a needed user decision
 or action, `external` for a dependency outside the user's control, or `unknown`
-when responsibility is unclear. Earlier records may omit these fields. Task aliases
+when responsibility is unclear. Ungrouped tasks use a null topic and a missing completion condition is an empty string. Task aliases
 help a new chat find the same handoff using the user's terminology.
 
 Memories have kind (`learning`, `system`, `procedure`, `preference`), status
