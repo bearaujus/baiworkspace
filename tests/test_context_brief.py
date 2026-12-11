@@ -22,7 +22,7 @@ class ContextBriefTests(unittest.TestCase):
             self.ws.register_repo(name, checkout)
 
     def brief(self, query='', **options):
-        return memory.context(self.ws, query, brief=True, **options)
+        return memory.context(self.ws, query, **options)
 
     def add_topic(self, name='document-import', aliases=('paper trail',)):
         self.ws.create_topic(name, 'Document intake', 'Restore scanner jobs and publish resulting documents.',
@@ -46,12 +46,12 @@ class ContextBriefTests(unittest.TestCase):
                        expected_open_set=token)
         return self.ws.update('tasks', name, {'status': 'waiting', **fields}, 1)
 
-    def test_linked_legacy_waits_remain_distinct_and_prioritize_user(self):
-        self.add_wait('scan-repair', 'Restore damaged scan', scope='Repair the scanner import.',
+    def test_linked_waits_remain_distinct_and_prioritize_recorded_owner(self):
+        self.add_wait('scan-repair', 'Restore damaged scan', waiting_on='user', scope='Repair the scanner import.',
                       verification='Passed offline fixture checks.', next_step='Recheck the original scan.')
         self.ws.path('tasks/scan-repair.md').write_text(
             'The user must attach the original scan before live verification.', encoding='utf-8')
-        self.add_wait('publish-queue', 'Publish scan catalog', related_tasks=['scan-repair'],
+        self.add_wait('publish-queue', 'Publish scan catalog', waiting_on='external', related_tasks=['scan-repair'],
                       next_step='Poll the background publish job for its receipt.')
         for query in ('What’s waiting on me?', 'Is there anything I need to send you?',
                       'Do you need anything from me before you can finish?'):
@@ -60,8 +60,7 @@ class ContextBriefTests(unittest.TestCase):
                 self.assertEqual([row['id'] for row in packet['results']], ['scan-repair', 'publish-queue'])
                 self.assertEqual(packet['waiting_on_counts'], {'user': 1, 'external': 1, 'unknown': 0})
                 self.assertEqual(packet['resume'], {'candidate_count': 2, 'needs_choice': False})
-                self.assertEqual(packet['results'][0]['waiting_on_inferred'], 'narrative')
-                self.assertIn('original scan', packet['results'][0]['waiting_evidence'])
+                self.assertEqual(packet['results'][0]['waiting_on'], 'user')
 
     def test_waits_in_one_topic_include_roles_and_a_sourced_stale_requirement(self):
         source = self.add_requirement()
@@ -158,17 +157,16 @@ class ContextBriefTests(unittest.TestCase):
             packet = self.brief(repo='scanner-manual')
         self.assertEqual([row['id'] for row in packet['results']], ['scanner-manual'])
 
-    def test_legacy_action_and_external_blocker_wording_are_inferred(self):
+    def test_missing_owner_is_not_guessed_from_handoff_text(self):
         self.add_wait('repair', 'Repair scan', next_step='Please provide the original scan.')
-        self.add_wait('publish', 'Publish catalog', next_step='Upstream catalog publisher must finish. The user has no action.')
-        self.add_wait('unclear', 'Check index', next_step='Await confirmation.')
+        self.ws.path('tasks/repair.md').write_text('The provider must finish processing.', encoding='utf-8')
         packet = self.brief('What do I need to provide?')
-        self.assertEqual([row['id'] for row in packet['results']], ['repair', 'publish', 'unclear'])
-        self.assertEqual([row['waiting_on'] for row in packet['results']], ['user', 'external', 'unknown'])
+        self.assertEqual(packet['results'][0]['waiting_on'], 'unknown')
+        self.assertEqual(packet['waiting_on_counts'], {'user': 0, 'external': 0, 'unknown': 1})
 
     def cli_brief(self, query, *args):
         with patch('sys.stdout', new_callable=io.StringIO) as output:
-            self.assertEqual(main(['--root', str(self.ws.root), 'context', '--brief', '--json',
+            self.assertEqual(main(['--root', str(self.ws.root), 'context', '--json',
                                    '--query', query, *args]), 0)
         return json.loads(output.getvalue())
 
@@ -252,3 +250,51 @@ class ContextBriefTests(unittest.TestCase):
             self.assertNotIn('restoration', [row['id'] for row in packet['results']])
             if expected == 'house-style':
                 self.assertEqual(packet['results'][1]['id'], 'exhibit')
+
+    def test_wait_for_a_finished_task_excludes_similarly_named_pending_work(self):
+        self.add_wait('south', 'South export')
+        self.add_wait('north', 'North export')
+        self.ws.update('tasks', 'north', {'status': 'complete'}, 2)
+        packet = self.cli_brief("What's blocked on the north export?")
+        self.assertEqual(packet['results'], [])
+        self.assertEqual(packet['resume']['candidate_count'], 0)
+        self.assertEqual(self.cli_brief("What's blocked on exports for south?")['results'][0]['id'], 'south')
+
+    def test_topic_rule_leads_and_keeps_its_review_warning_once(self):
+        source = self.add_requirement()
+        self.add_topic()
+        self.add_wait('restore', 'Restore scan', topic='document-import')
+        self.add_wait('shipping', 'Repair scanner manual', next_step='Publish with the shipping UI.')
+        source.write_text('The reference instructions have changed.', encoding='utf-8')
+        self.ws.create('knowledge', 'other-rule', 'Scanner manual rule', ['shipping-ui'], memory_kind='preference')
+        self.ws.update('knowledge', 'other-rule', {'status': 'current', 'aliases': ['scanner manual']}, 1)
+        for query, options in [('What did we agree about the scanner manual?', ('--topic', 'paper trail')),
+                               ('What did we agree about the paper trail scanner manual?', ())]:
+            with self.subTest(query=query):
+                packet = self.cli_brief(query, *options)
+                ids = [row['id'] for row in packet['results']]
+                self.assertEqual(ids[0], 'read-only-manual')
+                self.assertEqual(ids.count('read-only-manual'), 1)
+                self.assertNotIn('other-rule', ids)
+                self.assertNotIn('shipping', ids)
+                self.assertTrue(packet['results'][0]['requirement'])
+                self.assertIn('changed', packet['results'][0]['review_needed'])
+                self.assertEqual(packet['requirements']['inspect'], 'topic show document-import')
+
+    def test_imported_title_does_not_hide_current_narrative_on_resume(self):
+        self.add_wait('folio', 'Inspect binding')
+        self.ws.path('tasks/folio.md').write_text('The current material is vellum.', encoding='utf-8')
+        self.ws.create('tasks', 'archive', 'Vellum restoration', ['document-worker'])
+        self.ws.update('tasks', 'archive', {'status': 'complete', 'historical': True}, 1)
+        packet = self.cli_brief('continue vellum', '--repo', 'document-worker')
+        self.assertEqual(packet['results'][0]['id'], 'folio')
+        self.assertEqual(packet['resume']['candidate_count'], 1)
+
+    def test_guidance_can_follow_a_history_section_without_reviving_the_old_rule(self):
+        self.ws.create('knowledge', 'layout', 'Display conventions', memory_kind='preference')
+        self.ws.update('knowledge', 'layout', {'status': 'current'}, 1)
+        self.ws.path('knowledge/layout.md').write_text(
+            '# Layout\n## History\nPrint captions on cobalt paper.\n### Previous exhibit\nUse indigo.\n'
+            '## Current agreement\nUse ivory paper for all captions.', encoding='utf-8')
+        self.assertEqual(self.cli_brief('What did we agree about cobalt?')['results'], [])
+        self.assertEqual(self.cli_brief('What did we agree about ivory?')['results'][0]['id'], 'layout')

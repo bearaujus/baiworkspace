@@ -10,8 +10,9 @@ external services. If age and age-keygen are available, the encrypted recovery
 test uses temporary generated test keys without printing them. That test validates
 the real age format; passphrase prompts require a separate interactive smoke test.
 
-Changes to record formats must maintain schema compatibility or provide an explicit
-migration. Never silently reinterpret older records. Keep agent adapters thin and
+A workspace schema change advances one integer version and ships an explicit
+upgrader from the immediate predecessor. Ordinary commands serve only the current
+schema. Exercise interruption, retry and preservation of existing revisions. Keep agent adapters thin and
 the shared instructions concise. Validate manifest examples and documentation links.
 
 Review changes from both perspectives:

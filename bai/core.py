@@ -11,7 +11,7 @@ import re
 import tempfile
 import time
 
-SCHEMA = 1
+SCHEMA = 2
 UNFINISHED_STATES = {'active', 'waiting', 'unknown'}
 STATES = UNFINISHED_STATES | {'complete', 'cancelled', 'superseded'}
 WAITING_ON = ('user', 'external', 'unknown')
@@ -135,8 +135,8 @@ def open_tasks(records, topic=None):
 
 
 def validate_record(record, kind):
-    if not isinstance(record, dict) or record.get('schema_version') != SCHEMA:
-        raise Error('Unsupported record schema; expected schema_version 1.')
+    if not isinstance(record, dict) or type(record.get('schema_version')) is not int or record['schema_version'] != SCHEMA:
+        raise Error(f'Unsupported record schema. Expected schema_version {SCHEMA}.')
     identity(record.get('id'))
     if type(record.get('revision')) is not int or record['revision'] < 1:
         raise Error('Record revision must be positive.')
@@ -157,9 +157,9 @@ def validate_record(record, kind):
         strings(record, key)
     for repo in record['repos']:
         identity(repo)
-    if 'historical' in record and not isinstance(record['historical'], bool):
+    if not isinstance(record.get('historical'), bool):
         raise Error('historical must be a boolean.')
-    if 'origin' in record and not isinstance(record['origin'], dict):
+    if not isinstance(record.get('origin'), dict):
         raise Error('origin must be a provenance object.')
     if kind == 'tasks':
         if record.get('status') not in STATES:
@@ -169,14 +169,15 @@ def validate_record(record, kind):
                 raise Error(f'Task needs text field {key}.')
         for key in ('tools', 'learnings', 'evidence'):
             strings(record, key)
-        if 'related_tasks' in record:
-            for task in strings(record, 'related_tasks'):
-                identity(task)
-        if record.get('topic') is not None:
+        for task in strings(record, 'related_tasks'):
+            identity(task)
+        if 'topic' not in record:
+            raise Error('Task needs a topic ID or null.')
+        if record['topic'] is not None:
             identity(record['topic'])
-        if 'done_when' in record and not isinstance(record['done_when'], str):
+        if not isinstance(record.get('done_when'), str):
             raise Error('Task done_when must be text.')
-        if record.get('waiting_on', 'unknown') not in WAITING_ON:
+        if record.get('waiting_on') not in WAITING_ON:
             raise Error('Task waiting_on must be user, external or unknown.')
     else:
         if record.get('kind') not in KINDS or record.get('provenance') not in PROVENANCE:
@@ -197,6 +198,26 @@ def validate_record(record, kind):
     return record
 
 
+def validate_workspace(cfg):
+    version = cfg.get('schema_version') if isinstance(cfg, dict) else None
+    if type(version) is not int or version != SCHEMA:
+        if type(version) is int and 0 < version < SCHEMA - 1:
+            raise Error(f'Use the release for workspace schema {version + 1} and run upgrade there first.')
+        if version == SCHEMA - 1 or version == f'upgrading-{SCHEMA - 1}-to-{SCHEMA}':
+            raise Error('This workspace needs an explicit upgrade. Run bai.py upgrade.')
+        raise Error(f'Unsupported workspace schema. This release reads schema {SCHEMA}.')
+    if not isinstance(cfg.get('repositories'), dict):
+        raise Error('Invalid repository registry.')
+    if not isinstance(cfg.get('topics'), dict):
+        raise Error('Invalid topic registry; repair workspace.json.')
+    for name, repo in cfg['repositories'].items():
+        identity(name)
+        if not isinstance(repo, dict) or not isinstance(repo.get('summary'), str) or not isinstance(repo.get('registered'), str):
+            raise Error('Invalid repository metadata; repair workspace.json.')
+        strings(repo, 'aliases')
+    return cfg
+
+
 class Workspace:
     def __init__(self, root):
         self.root = Path(root).expanduser().resolve()
@@ -207,16 +228,14 @@ class Workspace:
 
     def require(self):
         cfg = read_json(self.path('workspace.json'))
-        if not isinstance(cfg, dict) or cfg.get('schema_version') != SCHEMA or not isinstance(cfg.get('repositories'), dict):
-            raise Error('Unsupported workspace version.')
-        if not isinstance(cfg.get('topics', {}), dict):
-            raise Error('Invalid topic registry; repair workspace.json.')
-        for name, repo in cfg['repositories'].items():
-            identity(name)
-            if not isinstance(repo, dict) or not isinstance(repo.get('summary'), str) or not isinstance(repo.get('registered'), str):
-                raise Error('Invalid repository metadata; repair workspace.json.')
-            strings(repo, 'aliases')
-        return cfg
+        return validate_workspace(cfg)
+
+    def bindings(self):
+        bindings = read_json(self.path('bindings.json'))
+        if (not isinstance(bindings, dict) or type(bindings.get('schema_version')) is not int
+                or bindings['schema_version'] != SCHEMA or not isinstance(bindings.get('paths'), dict)):
+            raise Error('Invalid repository bindings for this workspace schema.')
+        return bindings
 
     def init(self):
         self.root.mkdir(parents=True, exist_ok=True)
@@ -226,14 +245,19 @@ class Workspace:
         self.data.mkdir(mode=0o700)
         for name in ('tasks', 'knowledge', 'repos', 'tools', 'private', 'cache', 'artifacts', 'history'):
             self.path(name).mkdir(mode=0o700)
-        write_json(self.path('workspace.json'), {'schema_version': SCHEMA, 'created': now(), 'repositories': {}})
+        write_json(self.path('workspace.json'), {'schema_version': SCHEMA, 'created': now(), 'repositories': {}, 'topics': {}})
         write_json(self.path('bindings.json'), {'schema_version': SCHEMA, 'paths': {}})
         atomic(self.path('preferences.md'), b'# Personal working preferences\n\nAdd durable working agreements here, without credentials.\n')
         return {'initialized': True, 'workspace': str(self.data)}
 
     @contextlib.contextmanager
     def lock(self, wait=0):
-        self.require()
+        with self.write_lock(wait):
+            self.require()
+            yield
+
+    @contextlib.contextmanager
+    def write_lock(self, wait=0):
         path = self.path('write.lock')
         deadline = time.monotonic() + wait
         while True:
@@ -255,7 +279,7 @@ class Workspace:
     def repo_path(self, repo):
         if repo not in self.require()['repositories']:
             raise Error(f'Unknown repository: {repo}')
-        value = read_json(self.path('bindings.json'))['paths'].get(repo)
+        value = self.bindings()['paths'].get(repo)
         if not value or not Path(value).is_dir():
             raise Error(f'Repository unavailable; use repo rebind: {repo}')
         return Path(value).resolve()
@@ -278,7 +302,7 @@ class Workspace:
                 cfg['repositories'][repo] = {'summary': summary or 'Repository brief needs review.', 'aliases': list(aliases), 'registered': now()}
                 atomic(self.path(f'repos/{repo}.md'), f'# {repo}\n\n{summary}\n\n## Entry points and relationships\n\nReview source and describe how this repo participates in system maps.\n'.encode())
                 write_json(self.path('workspace.json'), cfg)
-            bindings = read_json(self.path('bindings.json'))
+            bindings = self.bindings()
             bindings['paths'][repo] = str(target)
             write_json(self.path('bindings.json'), bindings)
         return {'repo': repo, 'path': str(target), 'memory_review': 'Review related system maps after registering or rebinding.'}
@@ -299,7 +323,7 @@ class Workspace:
             return aliases[0]
         if not ('/' in value or '\\' in value or value in ('.', '..', '~') or PureWindowsPath(value).drive):
             return None
-        paths = read_json(self.path('bindings.json'))['paths']
+        paths = self.bindings()['paths']
         candidate = Path(value).expanduser().resolve()
         matches = [(len(Path(path).parts), name) for name, path in paths.items()
                    if name in repositories and candidate.is_relative_to(Path(path))]
@@ -317,7 +341,7 @@ class Workspace:
         if not isinstance(value, str) or not value.strip():
             raise Error('Use a topic ID or alias.')
         folded = value.strip().casefold()
-        topics = self.require().get('topics', {})
+        topics = self.require()['topics']
         if folded in topics:
             return self.record('topics', folded)['id']
         records, _ = self.records('topics')
@@ -344,9 +368,12 @@ class Workspace:
         return self.path(f'{kind}/{name}.json')
 
     def record(self, kind, name):
+        return self._read_record(kind, name, self.require())
+
+    def _read_record(self, kind, name, cfg):
         if kind == 'topics':
             identity(name)
-            raw = self.require().get('topics', {}).get(name)
+            raw = cfg['topics'].get(name)
             if raw is None:
                 raise Error('Topic is not registered.')
         else:
@@ -358,11 +385,12 @@ class Workspace:
 
     def records(self, kind):
         records, warnings = [], []
-        names = (sorted(self.require().get('topics', {})) if kind == 'topics'
+        cfg = self.require()
+        names = (sorted(cfg['topics']) if kind == 'topics'
                  else [path.stem for path in sorted(self.path(kind).glob('*.json'))])
         for name in names:
             try:
-                records.append(self.record(kind, name))
+                records.append(self._read_record(kind, name, cfg))
             except Error:
                 label = name if kind == 'topics' else f'{name}.json'
                 warnings.append(f'Invalid {kind} record: {label}; run doctor and repair it.')
@@ -372,7 +400,7 @@ class Workspace:
         identity(name)
         with self.lock():
             cfg = self.require()
-            topics = cfg.setdefault('topics', {})
+            topics = cfg['topics']
             if name in topics:
                 raise Error('Topic already registered. Use topic update to revise it.')
             record = {'schema_version': SCHEMA, 'id': name, 'revision': 1, 'updated': now(),
@@ -396,7 +424,7 @@ class Workspace:
         identity(name)
         guarded = kind == 'tasks' and expected_open_set is not None
         if kind == 'tasks' and topic is not None and not guarded:
-            raise Error('Topic-bound task creation needs --expected-open-set from topic show or context --brief.')
+            raise Error('Topic-bound task creation needs --expected-open-set from topic show or context.')
         with self.lock(wait=1 if guarded else 0):
             if kind == 'tasks':
                 if topic is not None:
@@ -418,9 +446,8 @@ class Workspace:
                 record.update(status='active', scope='', verification='Not verified.', deployment='Not performed.',
                               next_step='Establish scope and inspect current evidence.', reuse_decision='', tools=[], learnings=[], evidence=[], related_tasks=[])
                 record['aliases'] = list(aliases)
-                for key, value in (('topic', topic), ('done_when', done_when), ('waiting_on', waiting_on)):
-                    if value is not None:
-                        record[key] = value
+                record.update(topic=topic, done_when=done_when if done_when is not None else '',
+                              waiting_on=waiting_on if waiting_on is not None else 'unknown')
             else:
                 record.update(kind=memory_kind, provenance=provenance, status='uncertain', sources=[], links=[], supersedes=[], relationships=[])
             validate_record(record, kind)
@@ -437,10 +464,7 @@ class Workspace:
             old = self.record(kind, name)
             if old['revision'] != expected:
                 raise Error('Revision changed; reread the record and reconcile your update.')
-            optional = {'historical', 'origin'} if kind != 'topics' else set()
-            if kind == 'tasks':
-                optional.update({'related_tasks', 'topic', 'done_when', 'waiting_on'})
-            if set(patch) - set(old) - optional:
+            if set(patch) - set(old):
                 raise Error('Update contains unknown record fields.')
             record = {**old, **patch, 'revision': expected + 1, 'updated': now()}
             if kind == 'topics':

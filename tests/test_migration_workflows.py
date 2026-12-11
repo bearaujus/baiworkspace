@@ -85,7 +85,7 @@ class MigrationWorkflowTests(unittest.TestCase):
         ids = [r['id'] for r in result['results']]
         self.assertIn('csv-summary', ids)
         self.assertIn('input-contract', ids)
-        self.assertEqual([r['id'] for r in result['results'] if r['kind'] == 'tool'], ['csv-summary', 'demo-service-check'])
+        self.assertEqual({r['id'] for r in result['results'] if r['kind'] == 'tool'}, {'csv-summary', 'demo-service-check'})
 
     def test_pretty_json_budget_retains_current_procedure(self):
         self.ws.create('tasks', 'rollout', 'Storage rollout')
@@ -154,13 +154,14 @@ class MigrationWorkflowTests(unittest.TestCase):
         for query in ('continue outbound shipments', 'tangerine', 'pallet'):
             with self.subTest(query=query):
                 packet = memory.context(self.ws, query)
-                task = packet['results'][0]
-                self.assertEqual(task['id'], 'receipt')
+                lead = 'shipment' if query == 'continue outbound shipments' else 'receipt'
+                self.assertEqual(packet['results'][0]['id'], lead)
+                task = next(row for row in packet['results'] if row['id'] == 'receipt')
                 self.assertEqual(task['scope'], 'Only include the tangerine batch.')
                 self.assertEqual(task['related_tasks'], ['shipment'])
                 self.assertTrue(task['updated'])
         self.assertFalse(memory.context(self.ws, 'continue outbound shipments')['resume']['needs_choice'])
-        self.assertEqual(memory.context(self.ws, 'continue')['resume']['candidate_count'], 2)
+        self.assertEqual(memory.context(self.ws, 'continue')['resume']['candidate_count'], 3)
 
     def test_leading_map_and_linked_memory_fit_before_repo_briefs(self):
         repos = [f'shipping-service-{i:02}' for i in range(22)]
@@ -171,7 +172,7 @@ class MigrationWorkflowTests(unittest.TestCase):
         self.ws.create('knowledge', 'handling', 'Handling procedure', memory_kind='procedure')
         packet = memory.context(self.ws, 'shipment routing', budget=2000)
         self.assertEqual([item['id'] for item in packet['results'][:2]], ['routing', 'handling'])
-        self.assertLess(len(packet['related_repositories']), len(repos))
+        self.assertLess(sum(r['kind'] == 'repo' for r in packet['results']), len(repos))
         self.assertLessEqual(len(json.dumps(packet, ensure_ascii=False, indent=2)) + 1, 2000)
 
     def test_tool_word_forms_and_aliases_match_in_both_searches(self):

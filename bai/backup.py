@@ -12,7 +12,7 @@ import sys
 import tempfile
 import zipfile
 
-from .core import Error, Workspace, contained, digest, encoded, now, read_json, relative
+from .core import SCHEMA, Error, Workspace, contained, digest, encoded, now, read_json, relative
 
 TOP = {'workspace.json', 'bindings.json', 'preferences.md', 'tasks', 'knowledge', 'repos', 'tools', 'private', 'artifacts', 'history'}
 MAX_BYTES = 1024 * 1024 * 1024
@@ -48,7 +48,7 @@ def pack(ws, output):
         with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
             for name in files:
                 archive.write(ws.path(name), name)
-            archive.writestr('manifest.json', encoded({'schema_version': 1, 'created': now(), 'files': files}))
+            archive.writestr('manifest.json', encoded({'schema_version': SCHEMA, 'created': now(), 'files': files}))
         # Check the bytes actually archived, including an edit that changed back
         # before the final source snapshot.
         with zipfile.ZipFile(output) as archive:
@@ -127,7 +127,7 @@ def unpack(source, staging):
             if archive.getinfo('manifest.json').file_size > 8 * 1024 * 1024:
                 raise Error('Backup manifest exceeds size limit.')
             manifest = json.loads(archive.read('manifest.json'))
-            if not isinstance(manifest, dict) or manifest.get('schema_version') != 1 or not isinstance(manifest.get('files'), dict):
+            if not isinstance(manifest, dict) or manifest.get('schema_version') != SCHEMA or not isinstance(manifest.get('files'), dict):
                 raise Error('Unsupported backup version.')
             files = manifest['files']
             if set(files) != set(names) - {'manifest.json'}:
@@ -151,7 +151,7 @@ def unpack(source, staging):
         if not (staging / required).is_file():
             raise Error('Backup is missing required workspace metadata.')
     cfg = read_json(staging / 'workspace.json')
-    if not isinstance(cfg, dict) or cfg.get('schema_version') != 1 or not isinstance(cfg.get('repositories'), dict):
+    if not isinstance(cfg, dict) or cfg.get('schema_version') != SCHEMA or not isinstance(cfg.get('repositories'), dict):
         raise Error('Unsupported restored workspace schema.')
     # Validate portable records and secrets without displaying any values.
     from .core import validate_record
@@ -174,9 +174,7 @@ def unpack(source, staging):
     store(staged_ws)
     for path in (staging / 'tools').glob('*.json'):
         validate(read_json(path))
-    bindings = read_json(staging / 'bindings.json')
-    if not isinstance(bindings, dict) or bindings.get('schema_version') != 1 or not isinstance(bindings.get('paths'), dict):
-        raise Error('Invalid restored repository bindings.')
+    bindings = staged_ws.bindings()
     if any(name not in cfg['repositories'] or not isinstance(value, str) for name, value in bindings['paths'].items()):
         raise Error('Invalid restored repository binding values.')
     return manifest

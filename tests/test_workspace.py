@@ -97,23 +97,13 @@ class StorageTests(Fixture):
             self.assertEqual(self.ws.resolve_repo('.'), 'ticket-api')
             self.assertEqual(self.ws.resolve_repo('./policy'), 'policy-config')
 
-    def test_task_update_accepts_optional_fields_missing_from_v1_record(self):
+    def test_modern_task_requires_explicit_handoff_fields(self):
         task = self.task()
-        for key in ('related_tasks', 'historical', 'origin'):
-            task.pop(key)
+        self.assertEqual((task['topic'], task['done_when'], task['waiting_on']), (None, '', 'unknown'))
+        del task['waiting_on']
         write_json(self.ws.record_path('tasks', task['id']), task)
-        self.ws.create_topic('tickets', 'Ticketing', 'Maintain ticket request flow', ['ticket work'])
-        revised = self.ws.update('tasks', task['id'], {'topic': 'ticket work', 'aliases': ['repair tickets'],
-                                 'done_when': 'Confirm the response code.', 'waiting_on': 'user', 'status': 'waiting',
-                                 'related_tasks': [], 'historical': False, 'origin': {}}, 1)
-        self.assertEqual(revised['topic'], 'tickets')
-        self.assertEqual(revised['waiting_on'], 'user')
-        self.assertEqual(revised['done_when'], 'Confirm the response code.')
-        self.assertEqual(revised['revision'], 2)
-        self.assertEqual(read_json(self.ws.path('history/tasks-test-task-r1.json')), task)
         with self.assertRaisesRegex(Error, 'waiting_on'):
-            self.ws.update('tasks', task['id'], {'waiting_on': 'agent'}, 2)
-        self.assertIsNone(self.ws.update('tasks', task['id'], {'topic': None}, 2)['topic'])
+            self.ws.update('tasks', task['id'], {'waiting_on': 'user'}, 1)
 
     def test_task_update_retries_after_history_is_written(self):
         task = self.task()
@@ -380,7 +370,8 @@ class MemoryTests(Fixture):
         self.ws.update('knowledge', 'new-flow', {'status': 'current', 'summary': 'Current service routing', 'supersedes': ['old-flow']}, 1)
         result = memory.context(self.ws, 'service routing')
         ids = [x['id'] for x in result['results'] if x['kind'] == 'learning']
-        self.assertLess(ids.index('new-flow'), ids.index('old-flow'))
+        self.assertEqual(ids, ['new-flow'])
+        result = memory.context(self.ws, 'service routing history')
         self.assertEqual(next(x['status'] for x in result['results'] if x['id'] == 'old-flow'), 'superseded')
 
     def test_sources_cannot_reference_credentials(self):

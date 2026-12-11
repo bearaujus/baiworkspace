@@ -14,6 +14,7 @@ automatically. Respect the current agent's sandbox and approval controls.
 
 If `.bai/` is absent, initialize it with `init` when writes are allowed. In plan or
 read-only mode, describe the pending initialization without creating files.
+For schema upgrades, follow docs/daily-use.md.
 Read `.bai/preferences.md` at startup or when preferences are needed. For greetings,
 run `status --brief` and reply without resuming old work. Collect repo paths when needed.
 
@@ -22,7 +23,7 @@ run `status --brief` and reply without resuming old work. Collect repo paths whe
 1. Understand the request, scope, expected output and current authorization. Ask
    only for unresolved decisions that materially affect the work. Reuse answers
    already given in the current task. Continue independent work while waiting.
-2. At the start of a new subject, run `context --brief --query "task keywords" --json`
+2. At the start of a new subject, run `context --query "task keywords" --json`
    before source exploration. Add `--topic <id-or-alias>` or `--repo <id-or-path>`
    when known. In the same chat, answer follow-ups from the selected brief when it
    already contains the facts. Refresh only for new scope, missing, stale or

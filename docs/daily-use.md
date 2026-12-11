@@ -70,9 +70,9 @@ search. A named topic follows its task and repository bindings across checkouts.
 Use `--topic` to select that topic directly.
 
 ```sh
-python3 bai.py context --brief --query "Can we pick up the damaged import?" --json
-python3 bai.py context --brief --topic document-import --json
-python3 bai.py context --brief --query "What’s waiting on me?" --json
+python3 bai.py context --query "Can we pick up the damaged import?" --json
+python3 bai.py context --topic document-import --json
+python3 bai.py context --query "What’s waiting on me?" --json
 ```
 
 The brief defaults to 4,000 characters. `--limit` caps the total result rows and
@@ -87,9 +87,9 @@ relying on it.
 Waiting queries retain separate open outcomes even when the tasks are linked.
 When the brief omits open candidates, `resume.omitted_candidates` gives their count.
 Recorded user actions appear first, followed by external waits and waits whose
-owner is unknown. On older handoffs, `waiting_on_inferred` identifies the saved
-text used to infer an owner. Read each relevant next step, scope, completion
-condition and verification before resuming. When a continuation reports
+owner is unknown. The task's `waiting_on` field supplies the owner. Use
+`unknown` until responsibility is established. Read each relevant next step,
+scope, completion condition and verification before resuming. When a continuation reports
 `resume.needs_choice`, confirm which outcome the user wants to pick up.
 Use `status` to see the full list when the brief omits candidates.
 
@@ -103,7 +103,7 @@ Follow the cited current procedure or preference and check its review status.
 Suppose a user confirms the three catalog entries to publish and later corrects
 the caption format. Update the same task's current scope and its linked style
 preference. Record the earlier format in the narrative's history. A fresh
-session should be able to recover a handoff like this:
+session should be able to recover the following details.
 
 - **Scope** uses the corrected captions for Red, Blue and Green. The user
   confirmed the same three entries for this batch.
@@ -128,7 +128,39 @@ checkpoint commands in plan/read-only sessions. Report what remains to capture.
 
 ## Backups and upgrades
 
-The framework repo can be updated without committing `.bai/`. Back up first when
-changing versions. v1 readers reject unsupported schema versions; future data
-migrations must be explicit. There is no scheduler, auto-updater, background agent
-or automatic Git operation. Use [backup and restore](backup.md) for recovery.
+Framework 0.3.0 uses **workspace schema 2**. Run `python3 bai.py --version`
+to see the release and the schema it serves. A fresh clone starts at its
+current schema with `init`. Framework 0.2.x uses schema 1. In 0.3.0,
+`context` always returns the bounded brief. Remove the former `context --brief`
+flag from callers. Use `task show`, `memory show` or `topic show` for the
+complete selected record.
+
+For an existing workspace, stop its writers and back it up with the installed
+release. Check out the release for the **next workspace schema** in the same
+clone. Run the following commands there:
+
+```sh
+python3 bai.py --version
+python3 bai.py upgrade
+python3 bai.py status
+```
+
+On Windows use `py -3`. If using a separate release clone, point every command
+at the original workspace with `--root /path/to/workspace` before the subcommand.
+Each release converts exactly one schema step. For example, going from schema
+1 to 5 requires running the schema 2 release's upgrade, then repeating with the
+schema 3, 4 and 5 releases in order. Updates within one schema can run directly.
+Normal commands on an incompatible workspace report the required step.
+
+The schema 2 upgrade converts task, memory and topic metadata under the workspace
+write lock. Existing revisions are archived and the new revisions retain their
+timestamps. Narratives, evidence, historical snapshots, credentials, custom tools
+and repository paths stay in place. An ungrouped task gets `topic: null`. An
+unrecorded completion condition stays empty and an unrecorded blocker owner
+becomes `unknown`. Existing review fingerprints carry forward only where their
+metadata still matches.
+
+If an upgrade is interrupted, rerun the same release's `upgrade` command after
+the writer has stopped. For a stale lock, use the recovery instructions under
+[connected memory](memory.md). Repeating a completed upgrade reports the current
+schema. See [backup and restore](backup.md) for encrypted recovery.

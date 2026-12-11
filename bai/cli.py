@@ -9,17 +9,18 @@ import sys
 import uuid
 
 from . import __version__
-from .core import Error, OpenSetChanged, UNFINISHED_STATES, WAITING_ON, Workspace, open_tasks, read_json
+from .core import SCHEMA, Error, OpenSetChanged, UNFINISHED_STATES, WAITING_ON, Workspace, open_tasks, read_json
 from . import backup, credentials, memory, tooling
 
 
 def parser():
     p = argparse.ArgumentParser(description='A personal workspace for your preferred AI agent.')
-    p.add_argument('--version', action='version', version=__version__)
+    p.add_argument('--version', action='version', version=f'%(prog)s {__version__} (workspace schema {SCHEMA})')
     p.add_argument('--root', type=Path, default=tooling.PROJECT, help='Clone/workspace root; defaults to this script location.')
     p.add_argument('--json', action='store_true', help='Machine-readable output; secret values are never included.')
     sub = p.add_subparsers(dest='command', required=True)
     sub.add_parser('init', help='Initialize ignored personal data, without overwriting existing work.')
+    sub.add_parser('upgrade', help='Explicitly upgrade schema 1 workspace metadata to schema 2.')
     sub.add_parser('doctor', help='Read-only health and prerequisite checks.')
     status = sub.add_parser('status', help='List current unfinished work without resuming it.')
     view = status.add_mutually_exclusive_group()
@@ -29,9 +30,8 @@ def parser():
     c.add_argument('--query', default='')
     c.add_argument('--repo')
     c.add_argument('--topic', help='Limit the brief to a registered topic ID or alias.')
-    c.add_argument('--brief', action='store_true', help='Show the current handoff and relevant supporting references.')
     c.add_argument('--limit', type=int, default=5)
-    c.add_argument('--budget', type=int, help='Approximate output character budget, minimum 2000.')
+    c.add_argument('--budget', type=int, default=4000, help='Approximate output character budget, minimum 2000.')
 
     r = sub.add_parser('repo').add_subparsers(dest='action', required=True)
     r.add_parser('list')
@@ -77,7 +77,7 @@ def parser():
             x.add_argument('--done-when', help='What evidence or outcome will establish completion.')
             x.add_argument('--waiting-on', choices=WAITING_ON, help='Responsibility for a waiting task.')
             x.add_argument('--aliases', nargs='*', default=[])
-            x.add_argument('--expected-open-set', metavar='TOKEN', help='Open-work token from topic show, task list --open or context --brief.')
+            x.add_argument('--expected-open-set', metavar='TOKEN', help='Open-work token from topic show, task list --open or context.')
         x = s.add_parser('list')
         if command == 'task':
             x.add_argument('--topic', help='List tasks for this registered topic ID or alias.')
@@ -136,6 +136,9 @@ def parser():
 def dispatch(args, tool_args):
     ws = Workspace(args.root)
     command = args.command
+    if command == 'upgrade':
+        from .upgrade import upgrade
+        return upgrade(ws), 0
     if command == 'init':
         return ws.init(), 0
     if command == 'backup' and args.action == 'restore':
@@ -146,13 +149,13 @@ def dispatch(args, tool_args):
         return result, 0 if result['ok'] else 1
     if command == 'status':
         if args.brief:
-            return memory.context(ws, 'ongoing work', brief=True), 0
+            return memory.context(ws, 'ongoing work'), 0
         records, warnings = ws.records('tasks')
         unfinished = [r for r in records if r['status'] in UNFINISHED_STATES]
         return {'tasks': [{k: r[k] for k in ('id', 'title', 'status', 'summary', 'next_step', 'revision')} for r in unfinished if args.include_historical or not r.get('historical')],
                 'historical_open_count': sum(bool(r.get('historical')) for r in unfinished), 'warnings': warnings}, 0
     if command == 'context':
-        return memory.context(ws, args.query, args.repo, args.limit, args.budget, brief=args.brief, topic=args.topic), 0
+        return memory.context(ws, args.query, args.repo, args.limit, args.budget, topic=args.topic), 0
     if command == 'repo':
         if args.action in ('add', 'rebind'):
             return ws.register_repo(args.id, args.path, getattr(args, 'summary', ''), getattr(args, 'aliases', []), args.action == 'rebind'), 0
