@@ -1,3 +1,4 @@
+import io
 import json
 from pathlib import Path
 import tempfile
@@ -5,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from bai import memory
+from bai.cli import main
 from bai.core import Workspace
 
 
@@ -163,3 +165,90 @@ class ContextBriefTests(unittest.TestCase):
         packet = self.brief('What do I need to provide?')
         self.assertEqual([row['id'] for row in packet['results']], ['repair', 'publish', 'unclear'])
         self.assertEqual([row['waiting_on'] for row in packet['results']], ['user', 'external', 'unknown'])
+
+    def cli_brief(self, query, *args):
+        with patch('sys.stdout', new_callable=io.StringIO) as output:
+            self.assertEqual(main(['--root', str(self.ws.root), 'context', '--brief', '--json',
+                                   '--query', query, *args]), 0)
+        return json.loads(output.getvalue())
+
+    def test_daily_handoff_survives_common_aliases_and_keeps_evidence(self):
+        self.ws.create('knowledge', 'intake-guide', 'Intake workflow', memory_kind='procedure')
+        self.ws.update('knowledge', 'intake-guide', {'status': 'current'}, 1)
+        self.add_wait('books', 'Library folio imports', learnings=['intake-guide'], tools=['csv-summary'],
+                      deployment='Red and blue were accepted. Green was never sent.',
+                      verification='Read back both receipts. Green passed local checks.',
+                      next_step='Check green for a receipt before retrying.')
+        for i in range(6):
+            name = f'archive-{i}'
+            self.ws.create('tasks', name, f'Past import run {i}', aliases=['imports'])
+            self.ws.update('tasks', name, {'historical': True, 'status': 'complete'}, 1)
+        for budget in (2000, 4000):
+            packet = self.cli_brief('continue the library folio imports', '--budget', str(budget))
+            lead = packet['results'][0]
+            self.assertEqual(lead['id'], 'books')
+            self.assertIn('Green was never sent', lead['deployment'])
+            self.assertIn('both receipts', lead['verification'])
+            self.assertIn('Check green', lead['next_step'])
+            self.assertEqual(lead['narrative'], '.bai/tasks/books.md')
+            self.assertLessEqual(len(json.dumps(packet, ensure_ascii=False, indent=2)) + 1, budget)
+        self.assertEqual([r['id'] for r in packet['results'][:3]], ['books', 'intake-guide', 'csv-summary'])
+        self.assertEqual(self.cli_brief('show archive-2')['results'][0]['id'], 'archive-2')
+        self.assertTrue(self.cli_brief('history of imports')['results'][0]['historical'])
+
+    def test_subject_waits_do_not_turn_into_inventory_or_invent_an_owner(self):
+        self.add_wait('books', 'Library folio imports',
+                      next_step='Check for a pending provider job before sending.',
+                      verification='Previously the user had to provide the file.')
+        self.ws.path('tasks/books.md').write_text(
+            '## Earlier investigation\nThe user must send the original file.', encoding='utf-8')
+        self.add_wait('parcels', 'Prepare shipping labels', waiting_on='external', related_tasks=['books'])
+        self.add_wait('clay', 'Kiln imports', waiting_on='user')
+        packet = self.cli_brief("What's still blocked on the library imports?")
+        self.assertEqual([(r['id'], r['waiting_on']) for r in packet['results']], [('books', 'unknown')])
+        missing = self.cli_brief("What's blocked on the amber lighthouse?")
+        self.assertEqual(missing['resume']['candidate_count'], 0)
+        self.assertEqual(missing['results'], [])
+        inventory = self.cli_brief("What's waiting on me?", '--limit', '1')
+        self.assertEqual(inventory['resume']['candidate_count'], 3)
+        self.assertEqual(inventory['resume']['omitted_candidates'], 2)
+
+    def test_named_wait_within_a_topic_only_returns_the_matching_task(self):
+        self.add_requirement()
+        self.add_topic()
+        self.add_wait('damaged', 'Restore damaged scans', topic='document-import')
+        self.add_wait('publish', 'Publish catalog', topic='document-import')
+        packet = self.cli_brief("What's blocked on damaged scans?", '--topic', 'paper trail')
+        self.assertEqual([r['id'] for r in packet['results'] if r['kind'] == 'task'], ['damaged'])
+        packet = self.cli_brief("What's blocked on paper trail?")
+        self.assertEqual(packet['resume']['candidate_count'], 2)
+
+    def test_repo_narrative_precedes_remote_title_but_allows_cross_repo_recall(self):
+        self.add_wait('catalog', 'Reconcile catalog')
+        self.ws.path('tasks/catalog.md').write_text('The missing folio is moonstone.', encoding='utf-8')
+        self.ws.create('tasks', 'moonstone-transfer', 'Moonstone transfer', ['shipping-ui'])
+        self.ws.create('tasks', 'rare-clay', 'Porcelain kiln', ['shipping-ui'])
+        for subject, expected in [('moonstone', 'catalog'), ('porcelain kiln', 'rare-clay')]:
+            packet = self.cli_brief(subject, '--repo', 'document-worker')
+            self.assertEqual(packet['results'][0]['id'], expected)
+
+    def test_guidance_from_completed_work_precedes_generic_history(self):
+        self.ws.create('knowledge', 'house-style', 'House style', memory_kind='preference')
+        self.ws.update('knowledge', 'house-style', {'status': 'current', 'summary': 'Use initials in captions.'}, 1)
+        self.ws.create('tasks', 'exhibit', 'Agree how to credit artists on gallery labels')
+        self.ws.update('tasks', 'exhibit', {'status': 'complete', 'learnings': ['house-style']}, 1)
+        self.ws.create('knowledge', 'frame-guide', 'Hanging gallery frames', memory_kind='procedure')
+        self.ws.update('knowledge', 'frame-guide', {'status': 'current'}, 1)
+        self.ws.path('knowledge/house-style.md').write_text(
+            'For restored frescoes, credit the original painter.', encoding='utf-8')
+        self.ws.create('tasks', 'restoration', 'Inventory restored frescoes')
+        self.ws.create('tasks', 'old-frame', 'Historic display', aliases=['frames', 'gallery'])
+        self.ws.update('tasks', 'old-frame', {'historical': True, 'status': 'complete'}, 1)
+        for query, expected in [('What did we agree about gallery labels?', 'house-style'),
+                                ('How do I hang gallery frames?', 'frame-guide'),
+                                ('What did we agree about restored frescoes?', 'house-style')]:
+            packet = self.cli_brief(query)
+            self.assertEqual(packet['results'][0]['id'], expected)
+            self.assertNotIn('restoration', [row['id'] for row in packet['results']])
+            if expected == 'house-style':
+                self.assertEqual(packet['results'][1]['id'], 'exhibit')

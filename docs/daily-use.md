@@ -85,12 +85,38 @@ the brief omits them. Review any requirement marked `review_needed` before
 relying on it.
 
 Waiting queries retain separate open outcomes even when the tasks are linked.
+When the brief omits open candidates, `resume.omitted_candidates` gives their count.
 Recorded user actions appear first, followed by external waits and waits whose
 owner is unknown. On older handoffs, `waiting_on_inferred` identifies the saved
 text used to infer an owner. Read each relevant next step, scope, completion
 condition and verification before resuming. When a continuation reports
 `resume.needs_choice`, confirm which outcome the user wants to pick up.
 Use `status` to see the full list when the brief omits candidates.
+
+A question about one blocker returns the matching waits. An empty result means
+the brief found no matching wait. A general question about waiting work covers
+the full inventory. For a how-to or a prior decision, ask in your own words.
+Follow the cited current procedure or preference and check its review status.
+
+### After a correction
+
+Suppose a user confirms the three catalog entries to publish and later corrects
+the caption format. Update the same task's current scope and its linked style
+preference. Record the earlier format in the narrative's history. A fresh
+session should be able to recover a handoff like this:
+
+- **Scope** uses the corrected captions for Red, Blue and Green. The user
+  confirmed the same three entries for this batch.
+- **Verification** records that all three captions passed local checks. The
+  publisher's readback verified the corrected captions for Red and Blue.
+- **Deployment** records accepted receipts for Red and Blue. Green has only
+  a local draft. No publish request was sent for it.
+- **Next step** is to check Green for an existing receipt, then publish it if
+  still outstanding and authorized. Completion requires reading back its caption.
+
+Reuse a settled decision within the active task. Recheck current state and
+authority before a later external action. If the requested result is visual,
+record what was confirmed in the client as well as what the API returned.
 
 Keep successful, failed, unsubmitted and uncertain operations distinct. A timeout
 can happen after a server accepted a request. Tools should supply a read-back or

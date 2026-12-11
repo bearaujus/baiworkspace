@@ -35,9 +35,9 @@ USER_ACTION = re.compile(
     re.IGNORECASE,
 )
 EXTERNAL_WAIT = re.compile(
-    r'\b(?:waiting|pending|blocked|await\w*|poll|monitor)\b.{0,100}\b(?:external|third.party|provider|'
+    r'\b(?:waiting (?:on|for)|blocked (?:on|by)|await(?:s|ing)?|poll|monitor)\b[^.!?;]{0,100}\b(?:external|third.party|provider|'
     r'queue|job|background|workflow|service|worker|pipeline)\b'
-    r'|\b(?:upstream|external|remote|background|provider|pipeline|publisher|queue)\b.{0,65}'
+    r'|\b(?:upstream|external|remote|background|provider|pipeline|publisher|queue)\b[^.!?;]{0,65}'
     r'\b(?:must|has to|needs? to|still has to|will) (?:finish|complete|publish|run|deliver|respond)\b',
     re.IGNORECASE,
 )
@@ -62,6 +62,10 @@ def brief_intent(query):
     query_words = words(query)
     tokens = set(query_words)
     phrase = ' '.join(query_words).removeprefix('please ').removesuffix(' please')
+    if re.search(r'\bhow (?:do|can|should|to)\b', phrase):
+        return 'procedure'
+    if re.search(r'\b(?:what did we (?:agree|decide)|what was (?:agreed|decided)|agreed (?:rule|style))\b', phrase):
+        return 'preference'
     inventory_request = bool(tokens & {'what', 'which', 'anything', 'show', 'list', 'status', 'where'})
     if (tokens & {'waiting', 'blocked', 'blocker', 'blockers', 'pending', 'awaiting'}
             and (inventory_request or len(tokens - BRIEF_STOP) <= 2)) or (
@@ -88,8 +92,7 @@ def waiting_details(ws, task):
         return {'waiting_on': task['waiting_on']}
     if task['status'] != 'waiting':
         return {'waiting_on': 'unknown'}
-    sources = (('next_step', clean(task['next_step'])), ('summary', clean(task['summary'])),
-               ('verification', clean(task['verification'])))
+    sources = (('next_step', clean(task['next_step'])), ('summary', clean(task['summary'])))
     def infer(source, value):
         no_user_action = re.search(r'\b(?:(?:no|without) (?:further )?(?:user|human) (?:action|input|approval)'
                                    r'|(?:user|you) (?:has|have) no (?:action|input))\b', value, re.IGNORECASE)
@@ -97,7 +100,8 @@ def waiting_details(ws, task):
             if party == 'user' and no_user_action:
                 continue
             match = pattern.search(value)
-            if match:
+            if match and not re.search(r"\b(?:no longer|not|previously|formerly|was|were)\s*$",
+                                       value[:match.start()], re.IGNORECASE):
                 result = {'waiting_on': party, 'waiting_on_inferred': source}
                 if source != 'next_step' or match.start() > 60:
                     # Center the excerpt on the phrase that supports the inference.
@@ -110,7 +114,10 @@ def waiting_details(ws, task):
         inferred = infer(source, value)
         if inferred:
             return inferred
-    for line in brief_body(ws, 'tasks', task['id']).splitlines():
+    narrative = brief_body(ws, 'tasks', task['id'])
+    current = re.split(r'^#{1,6}\s+(?:history|historical|earlier|previous|superseded)\b',
+                       narrative, maxsplit=1, flags=re.IGNORECASE | re.MULTILINE)[0]
+    for line in current.splitlines():
         if re.search(r'\b(?:once|until|pending|waiting|blocked|please|needs?|must|requires?|await\w*)\b', line, re.IGNORECASE):
             inferred = infer('narrative', line)
             if inferred:
@@ -320,23 +327,46 @@ def relevant(entries):
     return [e for e in ranked if e['search_score'] >= threshold]
 
 
-def brief_scores(ws, entries, phrase, query_words, repo, *, search_narratives):
+def brief_scores(ws, entries, phrase, query_words, repo, *, search_narratives, intent):
+    frequency = collections.Counter(word for entry in entries for word in entry['terms'])
+    weights = {word: 1 + math.log((len(entries) + 1) / (frequency[word] + 1)) for word in query_words}
     for entry in entries:
-        aliases = name_matches(phrase, entry)
-        entry['search_score'] = (max((30 + len(name.split()) * 10 for name in aliases), default=0)
-                                 + 4 * len(query_words & set(entry['terms']))
-                                 + 2 * len(query_words & set(entry.get('routing_terms', []))))
-    if search_narratives and query_words and not any(entry['search_score'] for entry in entries):
-        # A legacy record can mention the subject only in its narrative. Prefer
-        # recent, scoped candidates for that fallback and leave the index alone.
-        candidates = sorted((e for e in entries if e.get('narrative') and not e['historical']
-                             and (not repo or repo in e['repos'])), key=lambda e: (e['updated'], e['id']), reverse=True)
-        for entry in candidates[:24]:
-            kind = 'tasks' if entry['kind'] == 'task' else 'knowledge'
-            if query_words & terms(brief_body(ws, kind, entry['id'])):
-                entry['search_score'] = 1
-        return len(candidates) > 24
-    return False
+        names = name_matches(phrase, entry)
+        # Imported aliases often consist of a single generic word. Treat these
+        # as ordinary terms; reserve phrase bonuses for names with more context.
+        phrase_bonus = max((10 * len(name.split()) for name in names if ' ' in name), default=0)
+        entry['exact_id'] = ' '.join(words(entry['id'])) in names
+        title_terms = terms(entry['title'])
+        matched = query_words.intersection(entry['terms'])
+        text_score = sum(weights[word] for word in sorted(matched))
+        title_score = sum(weights[word] for word in sorted(matched & title_terms))
+        entry['search_score'] = phrase_bonus + text_score + 3 * title_score
+        if entry['exact_id']:
+            entry['search_score'] += 60
+    if not query_words or not search_narratives:
+        return False
+    scoped = [e for e in entries if not repo or repo in e['repos']]
+    if intent in {'procedure', 'preference'}:
+        # A corrected rule can live in prose even when unrelated task titles
+        # match the question. Read only the requested kind of current guidance.
+        candidates = [e for e in scoped if e['kind'] == intent and e['status'] == 'current' and not e['historical']]
+    else:
+        if any(e['search_score'] for e in scoped if e['kind'] == 'task'):
+            return False
+        candidates = [e for e in scoped if e.get('narrative') and not e['historical']]
+    candidates.sort(key=brief_rank, reverse=True)
+    for entry in candidates[:24]:
+        kind = 'tasks' if entry['kind'] == 'task' else 'knowledge'
+        narrative = brief_body(ws, kind, entry['id'])
+        if intent in {'procedure', 'preference'}:
+            # Words in the same passage support a decision better than scattered
+            # mentions across the lifetime of a long-running task.
+            passages = (query_words & terms(line) for line in narrative.splitlines())
+            evidence = max((sum(weights[w] for w in sorted(hit)) for hit in passages), default=0)
+            entry['search_score'] += evidence
+        elif query_words & terms(narrative):
+            entry['search_score'] = max(1, entry['search_score'])
+    return len(candidates) > 24
 
 
 def brief_task_row(ws, entry):
@@ -344,7 +374,8 @@ def brief_task_row(ws, entry):
     row = {k: entry[k] for k in ('kind', 'id', 'title', 'status', 'narrative')}
     row.update(revision=record['revision'], updated=entry['updated'], summary=clean(record['summary']),
                scope=clean(record['scope']), done_when=clean(record.get('done_when', '')),
-               verification=clean(record['verification']), next_step=clean(record['next_step']),
+               verification=clean(record['verification']), deployment=clean(record['deployment']),
+               next_step=clean(record['next_step']),
                topic=record.get('topic'), repos=entry['repos'], related_tasks=entry['related_tasks'])
     if record['status'] in UNFINISHED_STATES and not entry['historical']:
         row.update(waiting_details(ws, record))
@@ -397,12 +428,17 @@ def context_brief(ws, query, repo, topic, limit, budget):
         selected_repo = repo_hits[0]['id']
     intent = brief_intent(query)
     q = terms(query) - BRIEF_STOP
-    if intent != 'search':
+    if intent in {'resume', 'waiting'}:
         q -= CONTINUATION | {'anything', 'awaiting', 'blocked', 'blocker', 'blockers', 'doing', 'handoff',
                              'needs', 'pending', 'pick', 'required', 'status', 'task', 'tasks', 'waiting', 'working'}
     if intent == 'waiting':
         q -= {'action', 'actions', 'before', 'complete', 'completion', 'else', 'finish', 'needed', 'side'}
-        q = {word for word in q if not re.fullmatch(INPUT_ACTIONS, word)}
+        if re.search(r'\b(?:i|me|my|you)\b', phrase):
+            q = {word for word in q if not re.fullmatch(INPUT_ACTIONS, word)}
+    if intent in {'procedure', 'preference'}:
+        q -= {'agree', 'agreed', 'decide', 'decided', 'about', 'should'}
+    if selected_repo:
+        q -= terms(' '.join([selected_repo, *(alias for e in repo_hits for alias in e['aliases'])]))
     if topic is not None:
         selected_id = ws.resolve_topic(topic)
         if selected_id is None:
@@ -410,20 +446,21 @@ def context_brief(ws, query, repo, topic, limit, budget):
         topic_hits = [topics_by_id[selected_id]]
     else:
         topic_hits = named_entries(phrase, topics)
+    if intent == 'waiting' and len(topic_hits) == 1:
+        q -= terms(' '.join(name_matches(phrase, topic_hits[0])))
     search_limited = brief_scores(ws, [*tasks, *memories, *tools], phrase, q, selected_repo,
-                                  search_narratives=intent != 'waiting' and not topic_hits)
+                                  search_narratives=intent != 'waiting' and not topic_hits, intent=intent)
     if search_limited:
-        warnings.append('Narrative fallback searched the 24 most recent eligible records.')
+        warnings.append('Narrative search was limited to 24 eligible records.')
     if not topic_hits and q:
-        hits = relevant([e for e in tasks if e['record'].get('topic') in topics_by_id])
-        minimum_score = 40 if intent == 'waiting' else 8
-        topic_ids = dict.fromkeys(e['record']['topic'] for e in hits if e['search_score'] >= minimum_score)
+        scope_hits = relevant([e for e in tasks if selected_repo and selected_repo in e['repos']])
+        hits = scope_hits or relevant(tasks)
+        topic_ids = dict.fromkeys(e['record']['topic'] for e in hits
+                                  if e['search_score'] >= 8 and e['record'].get('topic') in topics_by_id)
         topic_hits = [topics_by_id[name] for name in topic_ids]
     selected = topic_hits[0] if len(topic_hits) == 1 else None
     role_repos = set(selected['implementation_repos'] + selected['reference_repos']) if selected else set()
     focus_repos = role_repos if selected else {selected_repo} - {None}
-    if selected_repo:
-        q -= terms(' '.join([selected_repo, *(alias for e in repo_hits for alias in e['aliases'])]))
 
     def in_scope(entry):
         return not focus_repos or bool(focus_repos.intersection(entry['repos']))
@@ -443,14 +480,32 @@ def context_brief(ws, query, repo, topic, limit, budget):
     else:
         eligible = [e for e in tasks if in_scope(e)]
         if q and intent != 'waiting' and not relevant(eligible):
-            eligible = [e for e in tasks if e['search_score'] >= 8]
+            eligible = relevant(tasks)
+    superseded = {name for e in memories if e['status'] == 'current' and not e['historical'] for name in e['supersedes']}
+    guide = None
+    if intent in {'procedure', 'preference'} and not topic_hits:
+        anchors = relevant([e for e in eligible if not e['historical']])
+        linked = {name for task in anchors for name in task['learnings']}
+        guides = [e for e in memories if e['kind'] == intent and e['status'] == 'current'
+                  and not e['historical'] and e['id'] not in superseded
+                  and ((in_scope(e) and e['search_score'] > 0) or e['id'] in linked)]
+        guide = max(guides, key=brief_rank, default=None)
+        if guide:
+            # Explain the rule with the handoffs that actually declared it.
+            eligible = [e for e in tasks if guide['id'] in e['learnings'] and not e['historical']
+                        and (in_scope(e) or e in anchors)]
     opened = [e for e in eligible if e['status'] in UNFINISHED_STATES and not e['historical']]
     if intent == 'waiting':
         opened = [e for e in opened if e['status'] == 'waiting']
-    matches = relevant(opened) if q and not topic_hits else []
-    if intent == 'waiting':
-        matches = [e for e in matches if e['search_score'] >= 40]
-    if q and not topic_hits and (intent != 'waiting' or matches):
+    if q and intent == 'waiting':
+        matches = relevant(opened)
+        # A common word alone should not add another task's blocker when a
+        # more complete match identifies the subject.
+        coverage = {e['id']: len(q.intersection(e['terms'])) for e in matches}
+        best = max(coverage.values(), default=0)
+        opened = [e for e in matches if e['exact_id'] or coverage[e['id']] == best]
+    elif q and not topic_hits and not guide:
+        matches = relevant(opened)
         linked = {link for e in matches for link in e['related_tasks']}
         opened = [*matches, *(e for e in opened if e not in matches and (e['id'] in linked
                   or any(match['id'] in e['related_tasks'] for match in matches)))]
@@ -468,21 +523,31 @@ def context_brief(ws, query, repo, topic, limit, budget):
     closed = []
     topic_terms = terms(' '.join(name_matches(phrase, selected))) if selected else set()
     targeted = bool(q - topic_terms)
-    if targeted and intent != 'waiting':
-        closed = relevant([e for e in eligible if e['status'] not in UNFINISHED_STATES or e['historical']])
+    if guide:
+        closed = sorted((e for e in eligible if e['status'] not in UNFINISHED_STATES), key=brief_rank, reverse=True)
+    elif targeted and intent != 'waiting':
+        history = bool(q & {'history', 'historical', 'previous', 'superseded'})
+        finished = [e for e in eligible if e['status'] not in UNFINISHED_STATES or e['historical']]
+        if history:
+            closed = relevant([e for e in finished if e['historical']]) or relevant(finished)
+        else:
+            closed = relevant([e for e in finished if not e['historical'] or e['exact_id']])
+            if not closed and not opened:
+                closed = relevant(finished)
         best_open = max((e['search_score'] for e in opened), default=0)
-        if task_rows:
-            closed = [e for e in closed if e['search_score'] >= 8 and e['search_score'] > best_open * 1.5]
+        if task_rows and not history:
+            closed = [e for e in closed if e['exact_id'] or (e['search_score'] >= 8
+                      and e['search_score'] > best_open * 1.5)]
     candidates = (relevant(opened) if targeted else []) or opened
     choice_ids = set()
-    if intent != 'waiting' and not closed and len(topic_hits) <= 1 and len(candidates) > 1:
+    if intent in {'resume', 'search'} and not closed and len(topic_hits) <= 1 and len(candidates) > 1:
         choice_ids = {entry['id'] for entry in candidates}
         task_rows.sort(key=lambda row: row['id'] not in choice_ids)
     # A recurrence can match a closed outcome while another outcome in the same
     # topic is still pending. Preserve that distinction in the lead row.
-    rows = [*(brief_task_row(ws, entry) for entry in closed), *task_rows]
+    closed_rows = [brief_task_row(ws, entry) for entry in closed]
+    rows = task_rows + closed_rows if guide else closed_rows + task_rows
     requirements = (selected['requirements'] if selected else [])
-    superseded = {name for e in memories if e['status'] == 'current' and not e['historical'] for name in e['supersedes']}
     requirement_rows = []
     requirement_warnings = []
     for name in requirements:
@@ -502,12 +567,18 @@ def context_brief(ws, query, repo, topic, limit, budget):
         rows[0:0] = [brief_topic_row(item) for item in topic_hits]
 
     if (q or focus_repos) and intent != 'waiting' and len(topic_hits) <= 1:
-        declared_memories = {name for task in opened for name in task['learnings']}
-        declared_tools = {name for task in opened for name in task['tools']}
+        handoffs = opened + closed if guide else closed + opened
+        lead_memories = handoffs[0]['learnings'] if handoffs else []
+        lead_tools = handoffs[0]['tools'] if handoffs else []
+        declared_memories = {name for task in handoffs for name in task['learnings']}
+        declared_tools = {name for task in handoffs for name in task['tools']}
         current_memories = [e for e in memories if e['id'] not in requirements and e['id'] not in superseded
                             and e['status'] == 'current' and not e['historical']]
         related_memories = [e for e in current_memories if e['id'] in declared_memories]
-        matching_memories = relevant([e for e in current_memories if in_scope(e) and e not in related_memories])
+        matching_memories = [] if guide else relevant([e for e in current_memories
+                                                        if in_scope(e) and e not in related_memories])
+        if guide and guide not in related_memories:
+            matching_memories.append(guide)
         if focus_repos and not q:
             matching_memories = [e for e in current_memories if in_scope(e) and e['kind'] in {'system', 'preference'}
                                  and e not in related_memories]
@@ -516,10 +587,34 @@ def context_brief(ws, query, repo, topic, limit, budget):
         if selected_repo and not selected and not q and not choice_ids:
             rows[0:0] = repo_rows
             repo_rows = []
-        rows.extend(brief_memory_row(ws, e, False, superseded) for e in [*related_memories, *matching_memories])
-        tool_hits = relevant([e for e in tools if in_scope(e)])
-        rows.extend({k: e[k] for k in ('kind', 'id', 'summary', 'effects', 'path')} for e in tools
-                    if e['id'] in declared_tools or e in tool_hits)
+        tool_hits = [] if guide else relevant([e for e in tools if in_scope(e)])
+        support = [*related_memories, *matching_memories,
+                   *(e for e in tools if e['id'] in declared_tools or e in tool_hits)]
+
+        def linked_to_lead(entry):
+            return entry['id'] in (lead_tools if entry['kind'] == 'tool' else lead_memories)
+
+        def support_rank(entry):
+            declared = declared_tools if entry['kind'] == 'tool' else declared_memories
+            return linked_to_lead(entry), entry['id'] in declared, *brief_rank(entry)
+
+        support.sort(key=support_rank, reverse=True)
+        # Preserve topic requirements and ambiguous task choices at the front.
+        prioritize = q and not selected and not choice_ids
+        lead_rows = []
+        for entry in support:
+            if entry['kind'] == 'tool':
+                row = {k: entry[k] for k in ('kind', 'id', 'summary', 'effects', 'path')}
+            else:
+                row = brief_memory_row(ws, entry, False, superseded)
+            if entry is guide:
+                rows.insert(0, row)
+            elif prioritize and linked_to_lead(entry):
+                lead_rows.append(row)
+            else:
+                rows.append(row)
+        position = 2 if guide else 1
+        rows[position:position] = lead_rows
         rows.extend(repo_rows)
 
     selected_id = selected['id'] if selected else None
@@ -558,7 +653,7 @@ def fit_brief(output, rows, warnings, limit, budget, *, choice_ids):
             return choice, choice != row
         width = width or 40
         prose = {'title': max(width, 75), 'scope': width, 'summary': width, 'purpose': width,
-                 'done_when': max(width, 75), 'verification': max(width, 75),
+                 'done_when': max(width, 75), 'verification': max(width, 75), 'deployment': max(width, 100),
                  'next_step': max(width, 120), 'waiting_evidence': max(width, 120)}
         compact = {key: excerpt(value, prose[key]) if key in prose else value for key, value in row.items()}
         if width <= 90:
@@ -584,6 +679,12 @@ def fit_brief(output, rows, warnings, limit, budget, *, choice_ids):
             output['results'] = [row for row, _ in compact]
             output['omitted'] = len(rows) - count
             output['truncated'] = sum(short for _, short in compact)
+            visible = sum(row['kind'] == 'task' and not row.get('historical') for row, _ in compact)
+            hidden = output['resume']['candidate_count'] - visible
+            if hidden:
+                output['resume']['omitted_candidates'] = hidden
+            else:
+                output['resume'].pop('omitted_candidates', None)
             requirements = output.get('requirements')
             if requirements:
                 complete = sum(bool(row.get('requirement')) and not short for row, short in compact)
