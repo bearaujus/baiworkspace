@@ -75,6 +75,11 @@ passphrase encryption. Keep the passphrase separately; it cannot be recovered
 from the workspace. Restore into a fresh clone without `.bai/`; existing personal
 data is never overwritten. External application repos are not included.
 
+## Updating baiworkspace
+
+Ask your agent, “I saw baiworkspace has a new version. Can you upgrade it?”
+The agent follows the [upgrade SOP](docs/upgrading.md) for your live workspace.
+
 ## Useful commands
 
 ```sh

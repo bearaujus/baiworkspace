@@ -102,6 +102,8 @@ checkpoint commands in plan/read-only sessions. Report what remains to capture.
 
 ## Backups and upgrades
 
+For an update request, follow the [upgrade SOP](upgrading.md).
+
 The framework repo can be updated without committing `.bai/`. Back up first when
 changing versions. v1 readers reject unsupported schema versions; future data
 migrations must be explicit. There is no scheduler, auto-updater, background agent
