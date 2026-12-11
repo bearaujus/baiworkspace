@@ -5,10 +5,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bai import core, memory
+from bai import __version__, core, memory
 from bai.cli import main
 from bai.core import Error, Workspace, read_json, write_json
-from bai.upgrade import upgrade
+from bai.upgrade import SOURCE, TARGET, upgrade
+
+
+class ReleaseVersionTests(unittest.TestCase):
+    def test_stable_version_matches_the_workspace_and_upgrade_step(self):
+        self.assertRegex(__version__, r'^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')
+        self.assertEqual(int(__version__.split('.')[0]), core.SCHEMA)
+        self.assertEqual((SOURCE, TARGET), (core.SCHEMA - 1, core.SCHEMA))
 
 
 class UpgradeTests(unittest.TestCase):

@@ -14,7 +14,7 @@ automatically. Respect the current agent's sandbox and approval controls.
 
 If `.bai/` is absent, initialize it with `init` when writes are allowed. In plan or
 read-only mode, describe the pending initialization without creating files.
-For schema upgrades, follow docs/daily-use.md.
+For upgrade requests, follow docs/upgrading.md.
 Read `.bai/preferences.md` at startup or when preferences are needed. For greetings,
 run `status --brief` and reply without resuming old work. Collect repo paths when needed.
 
@@ -101,4 +101,4 @@ instead of running an interactive secret prompt through an agent tool.
 Keep framework changes generic, with synthetic fixtures only. Run `python3 -B -m
 unittest discover -s tests -v` (Windows: `py -3`). Keep runtime Python dependencies
 in the standard library. Do not commit, push, publish or migrate personal data
-unless requested. See CONTRIBUTING.md for compatibility and review expectations.
+unless requested. For versioning, release tags and review, read CONTRIBUTING.md.

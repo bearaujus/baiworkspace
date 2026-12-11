@@ -77,10 +77,11 @@ data is never overwritten. External application repos are not included.
 
 ## Upgrading an existing workspace
 
-Framework 0.3.0 runs workspace schema 2. From schema 1, back up using the
-installed release, check out the schema 2 release, and run `python3 bai.py upgrade`
+Ask your agent, “I saw baiworkspace has a new version. Can you upgrade it?”
+The release major matches the workspace schema. From `v1.0.0`, back up using the
+installed release, check out `v2.0.0`, and run `python3 bai.py upgrade`
 before resuming work. For multiple schema changes, use each intervening release
-in sequence. See the [upgrade procedure](docs/daily-use.md#backups-and-upgrades).
+in sequence. See the [upgrade procedure](docs/upgrading.md).
 
 ## Useful commands
 

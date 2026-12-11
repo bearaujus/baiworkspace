@@ -131,29 +131,14 @@ checkpoint commands in plan/read-only sessions. Report what remains to capture.
 
 ## Backups and upgrades
 
-Framework 0.3.0 uses **workspace schema 2**. Run `python3 bai.py --version`
+Release `v2.0.0` uses **workspace schema 2**. Run `python3 bai.py --version`
 to see the release and the schema it serves. A fresh clone starts at its
-current schema with `init`. Framework 0.2.x uses schema 1. In 0.3.0,
+current schema with `init`. The `v1.0.0` tag and earlier 0.2.x checkouts use schema 1. In v2,
 `context` always returns the bounded brief. Remove the former `context --brief`
 flag from callers. Use `task show`, `memory show` or `topic show` for the
 complete selected record.
 
-For an existing workspace, stop its writers and back it up with the installed
-release. Check out the release for the **next workspace schema** in the same
-clone. Run the following commands there:
-
-```sh
-python3 bai.py --version
-python3 bai.py upgrade
-python3 bai.py status
-```
-
-On Windows use `py -3`. If using a separate release clone, point every command
-at the original workspace with `--root /path/to/workspace` before the subcommand.
-Each release converts exactly one schema step. For example, going from schema
-1 to 5 requires running the schema 2 release's upgrade, then repeating with the
-schema 3, 4 and 5 releases in order. Updates within one schema can run directly.
-Normal commands on an incompatible workspace report the required step.
+Follow the [upgrade SOP](upgrading.md) for an agent-led or manual upgrade.
 
 The schema 2 upgrade converts task, memory and topic metadata under the workspace
 write lock. Existing revisions are archived and the new revisions retain their
