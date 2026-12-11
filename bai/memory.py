@@ -31,8 +31,7 @@ INPUT_ACTIONS = r'provides?|sends?|uploads?|shares?|supplies|supply|opens?|selec
 def terms(text):
     stop = {'the', 'and', 'for', 'with', 'from', 'this', 'that', 'what', 'how', 'please', 'repo',
             'current', 'state', 'ongoing', 'continue', 'implementation', 'review', 'show'}
-    words = set(re.findall(r'[a-z0-9]+', clean(text).lower())) - stop
-    return {WORD_FORMS.get(word, word) for word in words}
+    return {WORD_FORMS.get(word, word) for word in words(text) if word not in stop}
 
 
 def excerpt(text, limit):
@@ -47,12 +46,12 @@ def brief_intent(query):
     query_words = words(query)
     tokens = set(query_words)
     phrase = ' '.join(query_words).removeprefix('please ').removesuffix(' please')
-    if re.search(r'\bhow (?:do|can|should|to)\b', phrase):
+    if re.search(r'\b(?:how (?:do|can|should|to)|what do (?:i|we) need to do to)\b', phrase):
         return 'procedure'
     if re.search(r'\b(?:what did we (?:agree|decide)|what was (?:agreed|decided)|agreed (?:rule|style))\b', phrase):
         return 'preference'
     inventory_request = bool(tokens & {'any', 'what', 'which', 'anything', 'show', 'list', 'status', 'where'})
-    if (tokens & {'waiting', 'blocked', 'blocker', 'blockers', 'pending', 'awaiting'}
+    if (tokens & {'waiting', 'blocked', 'blocking', 'blocker', 'blockers', 'pending', 'awaiting'}
             and (inventory_request or len(tokens - BRIEF_STOP) <= 2)) or (
                 inventory_request and tokens & {'me', 'i', 'my'} and tokens & {'need', 'needs', 'needed', 'required'}):
         return 'waiting'
@@ -271,7 +270,7 @@ def score_narrative_fallback(ws, entries, query_words, repo, intent):
     return len(scoped) > 24
 
 
-def select_guide(ws, guides, weights, linked):
+def select_guides(ws, guides, weights, linked):
     # Bound prose reads after narrowing to the topic or repository. A whole
     # passage can describe a corrected rule that only has a generic title.
     guides.sort(key=brief_rank, reverse=True)
@@ -281,7 +280,14 @@ def select_guide(ws, guides, weights, linked):
             matches = (weights.keys() & terms(line) for line in passages)
             entry['search_score'] += max((sum(weights[w] for w in sorted(hit)) for hit in matches), default=0)
     supported = [e for e in guides if e['search_score'] > 0 or e['id'] in linked]
-    return max(supported, key=brief_rank, default=None)
+    if not supported:
+        return []
+    # A later edit establishes recency, not which of two rules was requested.
+    def relevance(entry):
+        return entry['search_score'], entry['id'] in linked
+
+    best = max(map(relevance, supported))
+    return [entry for entry in supported if relevance(entry) == best]
 
 
 def brief_task_row(entry):
@@ -345,7 +351,7 @@ def context_brief(ws, query, repo, topic, limit, budget):
     intent = brief_intent(query)
     q = terms(query) - BRIEF_STOP
     if intent in {'resume', 'waiting'}:
-        q -= CONTINUATION | {'anything', 'awaiting', 'blocked', 'blocker', 'blockers', 'doing', 'handoff',
+        q -= CONTINUATION | {'anything', 'awaiting', 'blocked', 'blocking', 'blocker', 'blockers', 'doing', 'handoff',
                              'needs', 'pending', 'pick', 'required', 'status', 'task', 'tasks', 'waiting', 'working'}
     if intent == 'resume' and phrase.strip().removeprefix('please ').removesuffix(' please') in RESUME_QUERIES:
         q.clear()
@@ -373,9 +379,11 @@ def context_brief(ws, query, repo, topic, limit, budget):
     if not topic_hits and q:
         scope_hits = relevant([e for e in tasks if selected_repo and selected_repo in e['repos']])
         hits = scope_hits or relevant(tasks)
-        topic_ids = dict.fromkeys(e['record']['topic'] for e in hits
-                                  if e['search_score'] >= 8 and e['record'].get('topic') in topics_by_id)
-        topic_hits = [topics_by_id[name] for name in topic_ids]
+        if hits and hits[0]['search_score'] >= 8:
+            best = hits[0]['search_score']
+            topic_ids = dict.fromkeys(e['record']['topic'] for e in hits if e['search_score'] == best)
+            if all(name in topics_by_id for name in topic_ids):
+                topic_hits = [topics_by_id[name] for name in topic_ids]
     selected = topic_hits[0] if len(topic_hits) == 1 else None
     role_repos = set(selected['implementation_repos'] + selected['reference_repos']) if selected else set()
     focus_repos = role_repos if selected else {selected_repo} - {None}
@@ -394,6 +402,7 @@ def context_brief(ws, query, repo, topic, limit, budget):
             eligible = relevant(tasks)
     superseded = {name for e in memories if e['status'] == 'current' and not e['historical'] for name in e['supersedes']}
     guide = None
+    guide_choices = []
     if intent in {'procedure', 'preference'} and len(topic_hits) <= 1:
         anchors = relevant([e for e in eligible if not e['historical']])
         linked = {name for task in anchors for name in task['learnings']}
@@ -404,7 +413,11 @@ def context_brief(ws, query, repo, topic, limit, budget):
             guides = [e for e in memories if in_scope(e) or e['id'] in linked]
         guides = [e for e in guides if e['kind'] == intent and e['status'] == 'current'
                   and not e['historical'] and e['id'] not in superseded]
-        guide = select_guide(ws, guides, weights, linked)
+        guide_choices = select_guides(ws, guides, weights, linked)
+        if len(guide_choices) == 1:
+            guide = guide_choices[0]
+        elif guide_choices:
+            eligible = []
         if weights and len(guides) > 24:
             warnings.append('Narrative search was limited to 24 eligible records.')
         if guide:
@@ -489,7 +502,17 @@ def context_brief(ws, query, repo, topic, limit, budget):
     elif topic_hits:
         rows[0:0] = [brief_topic_row(item) for item in topic_hits]
 
-    if (q or focus_repos) and intent != 'waiting' and len(topic_hits) <= 1:
+    if len(guide_choices) > 1:
+        existing = {row['id']: row for row in requirement_rows}
+        alternatives = []
+        for entry in guide_choices:
+            row = existing.get(entry['id']) or brief_memory_row(ws, entry, False, superseded)
+            if row in rows:
+                rows.remove(row)
+            row['repos'] = entry['repos']
+            alternatives.append(row)
+        rows = alternatives + rows
+    elif (q or focus_repos) and intent != 'waiting' and len(topic_hits) <= 1:
         handoffs = opened + closed if guide else closed + opened
         lead_memories = handoffs[0]['learnings'] if handoffs else []
         lead_tools = handoffs[0]['tools'] if handoffs else []
@@ -558,6 +581,8 @@ def context_brief(ws, query, repo, topic, limit, budget):
                        'the checkouts. Reopen details as needed. Verify current state and authority before making changes.'),
               'resume': {'candidate_count': len(opened),
                          'needs_choice': bool(choice_ids) or len(topic_hits) > 1}}
+    if len(guide_choices) > 1:
+        output['guidance'] = {'candidate_count': len(guide_choices), 'needs_choice': True}
     if requirements:
         output['requirements'] = {'count': len(requirements)}
         if requirement_warnings:
@@ -597,7 +622,8 @@ def fit_brief(output, rows, warnings, limit, budget, *, choice_ids):
             if row['kind'] == 'task':
                 compact.pop('summary', None)
             compact.pop('related_tasks', None)
-            compact.pop('repos', None)
+            if 'guidance' not in output:
+                compact.pop('repos', None)
         return compact, compact != row
 
     # Reserve a warning when present, even under a one-row limit.

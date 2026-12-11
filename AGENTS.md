@@ -30,7 +30,7 @@ run `status --brief` and reply without resuming old work. Collect repo paths whe
    conflicting details, or when a consequential action requires current state.
    Verify source, state and authorization before consequential work. Open entry
    files and citations as needed. Search across repos when recall is weak. Use the
-   user's words for continuation and waiting queries. Check `resume.needs_choice`.
+   user's words. Check `resume.needs_choice` and `guidance.needs_choice`.
 3. Check current repository instructions, working tree and relevant input/config
    state before editing. Preserve unrelated work. A remembered deployment, input
    list or authorization is dated evidence, not current proof or permission.

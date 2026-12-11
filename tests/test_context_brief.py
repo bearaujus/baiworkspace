@@ -244,6 +244,7 @@ class ContextBriefTests(unittest.TestCase):
         self.ws.update('tasks', 'old-frame', {'historical': True, 'status': 'complete'}, 1)
         for query, expected in [('What did we agree about gallery labels?', 'house-style'),
                                 ('How do I hang gallery frames?', 'frame-guide'),
+                                ('What do I need to do to hang gallery frames?', 'frame-guide'),
                                 ('What did we agree about restored frescoes?', 'house-style')]:
             packet = self.cli_brief(query)
             self.assertEqual(packet['results'][0]['id'], expected)
@@ -298,3 +299,43 @@ class ContextBriefTests(unittest.TestCase):
             '## Current agreement\nUse ivory paper for all captions.', encoding='utf-8')
         self.assertEqual(self.cli_brief('What did we agree about cobalt?')['results'], [])
         self.assertEqual(self.cli_brief('What did we agree about ivory?')['results'][0]['id'], 'layout')
+
+    def test_blocking_question_preserves_the_subject_and_wait_inventory(self):
+        self.add_wait('press', 'Prepare 印刷 proofs', waiting_on='user')
+        self.add_wait('catalog', 'Publish catalog', waiting_on='external')
+        for query in ("What's blocking 印刷?", "What's blocked on 印刷?"):
+            with self.subTest(query=query):
+                packet = self.cli_brief(query)
+                self.assertEqual([row['id'] for row in packet['results']], ['press'])
+                self.assertEqual(packet['waiting_on_counts'], {'user': 1, 'external': 0, 'unknown': 0})
+        self.assertEqual(self.cli_brief("What's blocking 彫刻?")['resume']['candidate_count'], 0)
+
+    def test_inferred_topic_keeps_an_equally_relevant_ungrouped_handoff(self):
+        self.add_requirement()
+        self.add_topic()
+        self.add_wait('folio-north', 'Repair atlas binding', topic='document-import')
+        self.add_wait('folio-south', 'Repair atlas binding')
+        packet = self.cli_brief('continue atlas binding')
+        self.assertIsNone(packet['topic'])
+        self.assertTrue(packet['resume']['needs_choice'])
+        self.assertEqual({r['id'] for r in packet['results'] if r['kind'] == 'task'}, {'folio-north', 'folio-south'})
+        scoped = self.cli_brief('continue atlas binding', '--topic', 'paper trail')
+        self.assertEqual([r['id'] for r in scoped['results'] if r['kind'] == 'task'], ['folio-north'])
+
+    def test_tied_rules_are_choices_until_the_repository_is_identified(self):
+        for name, repo, decision in [('north-rule', 'scanner-manual', 'Use initials.'),
+                                     ('south-rule', 'shipping-ui', 'Use full names.')]:
+            self.ws.create('knowledge', name, 'Caption credits', [repo], memory_kind='preference')
+            self.ws.update('knowledge', name, {'status': 'current', 'summary': decision}, 1)
+        question = 'What did we agree about caption credits?'
+        packet = self.cli_brief(question)
+        self.assertEqual(packet['guidance']['candidate_count'], 2)
+        self.assertTrue(packet['guidance']['needs_choice'])
+        self.assertEqual({r['id'] for r in packet['results']}, {'north-rule', 'south-rule'})
+        self.assertEqual({repo for row in packet['results'] for repo in row['repos']}, {'scanner-manual', 'shipping-ui'})
+        short = self.cli_brief(question, '--limit', '1', '--budget', '2000')
+        self.assertEqual(short['guidance']['candidate_count'], 2)
+        self.assertEqual(short['omitted'], 1)
+        scoped = self.cli_brief(question, '--repo', 'scanner-manual')
+        self.assertNotIn('guidance', scoped)
+        self.assertEqual(scoped['results'][0]['id'], 'north-rule')

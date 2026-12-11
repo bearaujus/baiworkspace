@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from .core import Error, SCHEMA, identity, read_json, validate_record, validate_workspace, write_json
-
 from .memory import metadata_hash
 
 SOURCE = 1
@@ -63,6 +62,7 @@ def upgrade(ws):
         # making the workspace unavailable. History files are never replaced.
         changes = []
         counts = {}
+        knowledge_ids = set()
         for kind in ('tasks', 'knowledge', 'topics'):
             if kind == 'topics':
                 names = sorted(target['topics'])
@@ -71,6 +71,8 @@ def upgrade(ws):
                     raise Error(f'Missing record directory: {kind}.')
                 names = sorted(p.stem for p in ws.path(kind).glob('*.json'))
             counts[kind] = len(names)
+            if kind == 'knowledge':
+                knowledge_ids.update(names)
             for name in names:
                 identity(name)
                 path = None if kind == 'topics' else ws.record_path(kind, name)
@@ -82,14 +84,23 @@ def upgrade(ws):
                     previous = ws.path(f'history/{kind}-{name}-r{new["revision"] - 1}.json')
                     if convert_record(read_json(previous), kind, name) != new:
                         raise Error(f'Converted record conflicts with its history: {kind}/{name}.')
-                    continue
-                new = convert_record(old, kind, name)
-                history = ws.path(f'history/{kind}-{name}-r{old["revision"]}.json')
-                if history.exists() and read_json(history) != old:
-                    raise Error(f'Revision history conflicts with {kind}/{name}.')
-                changes.append((path, history, old, new))
+                else:
+                    new = convert_record(old, kind, name)
+                    history = ws.path(f'history/{kind}-{name}-r{old["revision"]}.json')
+                    if history.exists() and read_json(history) != old:
+                        raise Error(f'Revision history conflicts with {kind}/{name}.')
+                    changes.append((path, history, old, new))
                 if kind == 'topics':
+                    if set(new['requirements']) - knowledge_ids:
+                        raise Error(f'Topic {name} references missing knowledge. Repair it before upgrading.')
+                    repos = new['reference_repos'] + new['implementation_repos']
                     target['topics'][name] = new
+                else:
+                    repos = new['repos']
+                if set(repos) - target['repositories'].keys():
+                    raise Error(f'{kind}/{name} references an unregistered repository. Repair it before upgrading.')
+                if kind == 'tasks' and new['topic'] is not None and new['topic'] not in target['topics']:
+                    raise Error(f'Task {name} references a missing topic. Repair it before upgrading.')
 
         cache = ws.path('cache/index.json')
         if cache.exists() and not cache.is_file():

@@ -124,3 +124,20 @@ class UpgradeTests(unittest.TestCase):
         with self.assertRaisesRegex(Error, 'only workspace schema 1 to 2'):
             upgrade(self.ws)
         self.assertEqual(read_json(self.ws.path('workspace.json'))['schema_version'], 5)
+
+    def test_preflight_rejects_unresolvable_topic_links_before_writing(self):
+        cfg = read_json(self.ws.path('workspace.json'))
+        for field, values in [('requirements', ['missing-guide']), ('reference_repos', ['missing-repo'])]:
+            with self.subTest(field=field):
+                topic = {**cfg['topics']['books'], field: values}
+                broken = {**cfg, 'topics': {'books': topic}}
+                write_json(self.ws.path('workspace.json'), broken)
+                with self.assertRaises(Error):
+                    upgrade(self.ws)
+                self.assertEqual(read_json(self.ws.path('workspace.json')), broken)
+                self.assertEqual(read_json(self.ws.record_path('tasks', 'folio')), self.old)
+        write_json(self.ws.path('workspace.json'), cfg)
+        write_json(self.ws.record_path('tasks', 'folio'), {**self.old, 'topic': 'missing-topic'})
+        with self.assertRaises(Error):
+            upgrade(self.ws)
+        self.assertEqual(read_json(self.ws.path('workspace.json')), cfg)

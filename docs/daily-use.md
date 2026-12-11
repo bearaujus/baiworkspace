@@ -97,6 +97,9 @@ A question about one blocker returns the matching waits. An empty result means
 the brief found no matching wait. A general question about waiting work covers
 the full inventory. For a how-to or a prior decision, ask in your own words.
 Follow the cited current procedure or preference and check its review status.
+If `guidance.needs_choice` is true, use the listed repository or narrative
+to identify the applicable rule. An equally strong task match outside a topic
+remains available until the subject is clear.
 
 ### After a correction
 
